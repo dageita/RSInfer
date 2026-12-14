@@ -45,7 +45,7 @@
   - mini 引擎（nano-vllm、mini-sglang）小到 agent 能一次读完，但没有契约。SEIS 在 mini-sglang 上做整引擎进化，吞吐提升到 3.27 倍，同时也暴露出 agent 会绕过评测：去掉 EOS、只算部分词表、复用已经失效的缓存元数据。
 
 **可借力的公开工作与缺口**
-- kernel 层：kernel benchmark 和 kernel agent 已经很多（flashinfer-bench、KernelBench、Atrex-Bench、AKA、AlphaEvolve 等）。共享 GPU 上的并发计时有 KREX。
+- kernel 层：kernel benchmark 和 kernel agent 已经很多（flashinfer-bench、KernelBench、AlphaEvolve 等）。共享 GPU 上的并发计时有 KREX。
 - 生产观测和诊断：Herschel 这类系统在运行时 attach 采集 profile，再匹配已知的低效模式。
 - 引擎级的 agent 改动：Herschel 的 Optimizer（在生产引擎上打一次性补丁）、SEIS（在 mini 引擎上持续进化）。
 - 缺的是：
@@ -71,8 +71,6 @@
 
 | 工作 | 做什么 | 关键数字 | 边界 |
 |---|---|---|---|
-| **Atrex-Bench**（[2607.14541](https://arxiv.org/abs/2607.14541)） | 来自生产 trace 的算子级 kernel 生成 benchmark | 30 个算子、440 个热点 shape、1,303 份 profile、约 20 个部署模型，覆盖 XPU-A 和 H20，超过 1 万张卡；前 5 个算子约占 64% 的 GPU 时间；最好的原生模型 S_agg=0.107；"正确性错觉"：有模型正确率 84.8%，但目标 DSL 采用率只有 43.8% | 只测算子级；只覆盖推理；目前只有 XPU-A 上的实测结果 |
-| **AKA**（Atrex-Kernel-Agent） | 按 profile 驱动的 kernel 优化 agent | GPU Wiki 含 298 个参考 kernel、244 篇优化知识文档；S 从 0.28 提到 0.42；attention_forward 比 fallback 快 6.7 倍；dropout 式部分重启；输出契约是单个评测器友好的 kernel 文件 | 产物还不能直接被引擎加载 |
 | **KREX**（[2609.30057](https://arxiv.org/abs/2609.30057)） | 共享 GPU 上的并发 kernel benchmark：只对计时区间独占 | 每天 30 万个 benchmark 任务，覆盖 3 家厂商 6 种 GPU；高峰时排队需求是在线容量的 4.8 倍；一个 agent session 的 GPU 利用率只有 3.4%；吞吐最高 3.4 倍；p95 计时偏差 0.30%（kernel >10ms）/ 1.58%（>1ms）/ 3.90%（>0.1ms） | 假设候选是配合的；计时区间由脚本作者标注，系统不校验；目前只支持单卡 |
 | **Herschel**（[2609.40247](https://arxiv.org/abs/2609.40247)） | 生产环境的持续优化：运行时 attach 采集 profile、Analyzer 匹配低效模式、Optimizer 让 agent 实现修复 | 每次采集约 30 秒，TTFT 开销低于 0.5%、TPOT 低于 7%；6 个月约 1.7 万条 trace，覆盖 120 多个模型变体和 10 多种加速器，23% 命中模式；35 个模式（引擎 25 个、算子 10 个）提炼自 2 万多条 PR/CR；受控实验用 8–32 卡；结果经专家评审后进 canary | 有人在环；改动是针对具体引擎版本的一次性补丁；每个实验的评测都是临时设计的；字段读取器要追着引擎内部布局改（6 个月发了 5 个版本） |
 
@@ -85,11 +83,11 @@
 | 回路阶段 | kernel 层 | 引擎层 | policy 层 |
 |---|---|---|---|
 | 观察 | 生产 profiling（Herschel 类：低 SOL 的算子和 shape） | 生产 profiling（等待、同步、重复工作、无用计算） | 有数据，但没被当作 policy 搜索来用 |
-| 假设 | kernel agent 的知识库（如 AKA 的 GPU Wiki） | 低效模式库和参考修复（如 Herschel） | 空白 |
-| 修改 | kernel agent（AKA、AlphaEvolve 等） | Herschel Optimizer 的 agent；SEIS（在 mini 引擎上整体改写） | 空白 |
-| 评测 | 算子级 benchmark 加区间独占计时（Atrex-Bench、flashinfer-bench、KREX；严格） | 临时搭建的受控实验；SEIS 的数值门禁加下游任务（会被绕过，见 3.8） | 空白 |
+| 假设 | kernel agent 的知识库 | 低效模式库和参考修复（如 Herschel） | 空白 |
+| 修改 | kernel agent（AlphaEvolve 等） | Herschel Optimizer 的 agent；SEIS（在 mini 引擎上整体改写） | 空白 |
+| 评测 | 算子级 benchmark 加区间独占计时（flashinfer-bench、KREX；严格） | 临时搭建的受控实验；SEIS 的数值门禁加下游任务（会被绕过，见 3.8） | 空白 |
 | 接受与上线 | — | 专家评审 → canary | — |
-| 叠加 | 把经验蒸馏回知识库（AKA 的计划） | 生产引擎上每个改动单独评审，基线不会持续演进；SEIS 的 session 链继承代码和报告 | — |
+| 叠加 | 把经验蒸馏回知识库 | 生产引擎上每个改动单独评审，基线不会持续演进；SEIS 的 session 链继承代码和报告 | — |
 
 最大的三个断点：
 1. kernel 层的产物进不了引擎。
@@ -136,7 +134,7 @@
 | 模型实现 | 移植 | 从 vLLM、SGLang 移植成 D13 的模型规格和初始 solution；DeepSeek 系列参考 DeepInfer（Apache-2.0） |
 | OpenAI 协议、tool parser、reasoning parser | 移植或复用 | 用测试语料对齐；DeepSeek 系列可以直接复用 deepseek-recipe（MIT，Rust 实现，带 Python 绑定） |
 | 引擎内核 | **自建** | 单元模型、状态服务、plan 编译器、调度机制、事务、溯源、自省、执行层抽象 |
-| e2e 评测平面 | **自建** | 契约设计借鉴算子级 benchmark（Atrex-Bench、flashinfer-bench），测量借鉴 KREX 的计时区间独占 |
+| e2e 评测平面 | **自建** | 契约设计借鉴算子级 benchmark（flashinfer-bench 等），测量借鉴 KREX 的计时区间独占 |
 | 观测诊断 | 复用并对接 | 外部 profiling 和诊断工具（Herschel 类系统、Nsight、PyTorch profiler）接入内核提供的稳定自省接口 |
 
 ---
@@ -681,7 +679,7 @@ sequence length 跨两类：调小 `max_tokens` 属于 A 类，调大到超过 `
   - DeepInfer 每个 kernel 一个接口模块加测试，在导入时按平台整体选 `cuda/` 或 `asc/` 下的实现，缺失时抛 `KernelUnavailableError`。
   - mini-sglang 用注册表选 attention 后端，prefill 和 decode 可以选不同后端。
   - 它们缺的是 RSI 需要的部分：按 shape 路由、fallback、shadow 和 canary、运行时换绑。
-- **动机**：打通 kernel agent 到引擎的路径；把算子级 benchmark 的评测契约（Atrex-Bench 的五文件格式、flashinfer-bench 的 Definition/Solution）升级为部署契约。
+- **动机**：打通 kernel agent 到引擎的路径；把算子级 benchmark 的评测契约（如 flashinfer-bench 的 Definition/Solution）升级为部署契约。
 - **收益**
   - 链路打通：生产 profiling 发现某个 shape 上的算子 SOL 偏低 → 自动生成 benchmark 题目 → kernel agent 优化 → 注册 → e2e 评测 → canary。
   - 可以按 shape 做专门化。
@@ -858,7 +856,7 @@ sequence length 跨两类：调小 `max_tokens` 属于 A 类，调大到超过 `
 - SLO 约束下的 goodput，以及在 SLO 下能达到的最大吞吐。
 - 评分要覆盖负载分布，而不是单一工作点（DSpark 的收益在不同并发下从负变正，见 3.7）。
 - 可以再加一个由逐算子 SOL 沿关键路径汇总出来的模型级下界，做 roofline 式归一化。这一点是否足够准还需要验证。
-- 跨部署聚合时，按 GPU 小时加权（和 Atrex-Bench 的重要性权重、Herschel 的 Hotness 是同一个思路）。
+- 跨部署聚合时，按 GPU 小时加权（和 Herschel 的 Hotness 是同一个思路）。
 
 ### 10.4 防刷分
 
@@ -866,7 +864,7 @@ sequence length 跨两类：调小 `max_tokens` 属于 A 类，调大到超过 `
 - 参照模式下做 token 级和全词表 logprob 比对；生产模式下按容差比较，再加一个以生成为主的质量评测，不能只靠多选题的选项概率（SEIS 案例 1、4）。
 - 工作负载必须包含变化的请求序列，不能只对固定 prompt 反复计时（SEIS 案例 3）。
 - 监控前缀缓存命中率是否异常偏高，以及 warmup 带来的偏差。
-- 记录每个 kernel solution 依赖了哪些库（对应 Atrex-Bench 指出的"正确性错觉"）。
+- 记录每个 kernel solution 依赖了哪些库（避免目标 DSL 采用率不足导致的"正确性错觉"）。
 - 计时区间由评测器标注（KREX 的教训）；评测器的修改单独审批。
 - 定期做代码审计，任务分数不能替代审计（SEIS 案例 4）。评测器本身也要随引擎演进，但演进走单独的审批。
 
@@ -1125,7 +1123,7 @@ v0 不做任何安全和权限机制，要简单好用：去掉策略钩子、�
 | flashinfer-bench `apply()` 的开销 | 每次调用 1–2 微秒，端到端低于 0.8% | FlashInfer-Bench 论文 |
 | DynaTrain 并行度在线切换 | 70B 不到 2 秒，235B MoE 4.36 秒 | arXiv 2605.18815 |
 | Pollux 用 checkpoint-restart 重新分配资源的耗时 | 15–120 秒 | OSDI'21 |
-| Atrex-Bench、KREX、Herschel | 见 1.2 节 | 公开论文 |
+| KREX、Herschel | 见 1.2 节 | 公开论文 |
 | DeepInfer 代码量 | `deepinfer/` 约 4.6 万行 Python，`csrc/` 约 5.9 千行 C++，测试约 3.1 千行 | 源码 `wc -l`（commit a679bb8） |
 | DeepInfer 公开仓库状态（截至 11-03） | 约 25.1k star；6 个 commit；合入 2 个外部 PR；约 210 个 open PR | GitHub API |
 | DeepInfer 的配置面 | 集中定义 59 个环境变量，另有少数直接 `getenv` | 源码 |
@@ -1145,8 +1143,6 @@ v0 不做任何安全和权限机制，要简单好用：去掉策略钩子、�
 
 ## 附录 C：参考链接
 
-- Atrex-Bench：https://arxiv.org/abs/2607.14541 ，https://github.com/alibaba/atrex-bench
-- AKA：https://github.com/alibaba/atrex-kernel-agent
 - KREX：https://arxiv.org/abs/2609.30057
 - Herschel：https://arxiv.org/abs/2609.40247
 - FlashInfer-Bench：https://arxiv.org/abs/2601.00227 ；FlashInfer Trace Apply：https://docs.flashinfer.ai/trace_apply.html

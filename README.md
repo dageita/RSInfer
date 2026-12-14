@@ -10,6 +10,7 @@
 
 [![Technical Report](https://img.shields.io/badge/Technical%20Report-PDF-b91c1c.svg)](doc/RSInfer_Technical_Report.pdf)
 [![Quick Start](https://img.shields.io/badge/Quick%20Start-Guide-0f766e.svg)](doc/quickstart.md)
+[![Packages](https://img.shields.io/badge/Packages-rsinfer--packages-0284c7.svg)](https://github.com/open-agent-infra/rsinfer-packages)
 [![TLA+ Verified](https://img.shields.io/badge/Protocol-TLA%2B%20Verified-1d4ed8.svg)](tests/framework/formal/README.md)
 [![Python 3.12](https://img.shields.io/badge/Python-3.12-3776ab.svg)](pyproject.toml)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache%202.0-green.svg)](LICENSE)
@@ -22,19 +23,19 @@
 
 ### News
 
-- **[2026-12]** Our technical report, *RSInfer: Rethinking Inference Infrastructure When AI Agents Become the Systems Engineers*, is now available! Read the full PDF here: **[Technical Report (arXiv 2612.05815)](https://arxiv.org/pdf/2612.05815v1)**.
+- **[2026-12]** **Amazon Ergo 1.1T (`ergo`) is live!** Install `ergo` from [open-agent-infra/rsinfer-packages](https://github.com/open-agent-infra/rsinfer-packages) — powered by new core 2-step async speculative overlap and block-drafter support.
+- **[2026-12]** **Bare-Core + Modular Package Ecosystem (`rsinfer pkg`) is live!** `RSInfer` (`master`) is now a clean, model-agnostic bare-core engine with a built-in package manager (`deploy/bin/rsinfer pkg`), paired with the official public package registry **[open-agent-infra/rsinfer-packages](https://github.com/open-agent-infra/rsinfer-packages)**.
+- **[2026-12]** Our technical report, *RSInfer: Rethinking Inference Infrastructure When AI Agents Become the Systems Engineers*, is now available! Read the full PDF here: **[Technical Report (arXiv 2612.05815)](https://arxiv.org/abs/2612.05815)**.
 
 ![RSInfer at a Glance](doc/figures/fig1_headline.png)
 
 ### Key Highlights
 
-- **Microkernel Design, Everything Is a Hot-Pluggable Unit:** RSInfer keeps a minimal, domain-agnostic microkernel core (`engine/framework.toml`) separate from all serving logic. Schedulers, models, attention backends, and kernels are packaged as hot-reloadable **Logic Units**, while weights, KV pools, and NCCL communicators live in long-lived **State Units**. For any code or config edit, `core.deps` automatically derives the **minimal safe change set** (which units reload, which CUDA graphs recapture, and whether traffic must drain), allowing live updates to finish in seconds while GPU state stays resident.
+- **Microkernel Design, Bare Core + Modular Packages (`rsinfer pkg`):** RSInfer keeps a minimal, domain-agnostic microkernel core (`engine/framework.toml`) and shared runtime skeleton in this repository, while models, attention/MoE layers, hardware-specific kernels, state pools, scheduling policies, and optional features (`hicache`) ship as versioned packages ([open-agent-infra/rsinfer-packages](https://github.com/open-agent-infra/rsinfer-packages)). Installed into an isolated workspace (`rsinfer.lock.toml`), schedulers, models, and kernels run as hot-reloadable **Logic Units** while weights, KV pools, and NCCL communicators live in long-lived **State Units**. For any code or config edit, `core.deps` automatically derives the **minimal safe change set** (which units reload, which CUDA graphs recapture, and whether traffic must drain), allowing live updates to finish in seconds while GPU state stays resident.
 - **32×–98× Faster Live Mutations:** In-place code and configuration updates finish in **1.0–2.2 s** on 1×SM100 (`Qwen3.8-27B`) vs. 64–104 s restarts in SGLang/vLLM. On 4×SM100 serving `DeepSeek-V4.1-Flash-1017` (552B MoE + 196B Engram, 475.2 GiB checkpoint), an autonomous agent ran **95 live updates with zero restarts** in 6 hours at **5.18 s** median code-reload latency (**63×–216×** faster than cold boots), saving **8–31 hours** in a single session.
 - **Zero Framework-Core Edits During Autonomous RSI:** All autonomous optimization trajectories (11 rounds and ~75 live `apply`s on `Qwen3.8-27B`, plus all three `DeepSeek-V4.1-Flash-1017` benchmark campaigns including 95 live `apply`s on 4×SM100) landed entirely inside reloadable **Units**, with **zero edits** to the microkernel core (`engine/framework.toml`).
 - **Frontier SM100 Serving Performance:** On 1×SM100 `Qwen3.8-27B`, agent-evolved RSInfer reaches **104.5%** of native SGLang decode throughput, **up to 2.95×** lower prefix-cached TTFT, and **+6.4–10.8%** higher EAGLE/MTP throughput. On 4×SM100 `DeepSeek-V4.1-Flash-1017`, RSInfer outperforms DeepInfer and DeepInfer (Local Engram) at every point of the official 131K sweep (up to **+13.0% / +9.9%** prefill and **+11.5%** decode), and on real multi-turn **AgentX** traces delivers **+25.6–26.5%** output throughput on the 131K validation split and **+19.0–31.8%** on the 256K blind holdout while cutting median and P99 TTFT by up to **4.1×** and **2.7×**.
 - **Formally Verified & Audit-Proof:** Distributed commit, rollback, and incarnation protocols are checked by **4 TLA+ specifications** (43 TLC configurations, 17 bug mutants, 14 witnesses) paired with **59 Python trace-replay tests**, runtime `O(1)` CUDA Graph guards, and clean cold-start evaluation gates.
-
-> **Asynchronous Kernel Research via AKA:** RSInfer delegates isolated operator search to [Atrex Kernel Agent (AKA)](third_party) (upstream development on [aka-for-rsi](https://github.com/alibaba/atrex-kernel-agent/tree/aka-for-rsi)). See the [AKA Optimization Guide](.claude/skills/optimize-kernels-with-aka/SKILL.md) for setup, task submission, and candidate integration.
 
 ---
 
@@ -63,8 +64,8 @@ Build an inference engine **architected from the ground up to "safely change any
 ## Core Ideas & Architecture
 
 - **Every module is a "Unit."** A Unit is the smallest unit of management and hot-reloading; OS processes are merely containers for units. Change a scheduling policy, and only that unit reloads, with no process restarts.
-- **A domain-agnostic microkernel core.** The framework core (`engine/framework.toml`, ~10K LoC, 24.6% of `engine/`) has no built-in concept of tokens, schedulers, KV caches, or TP. All serving capabilities live in **44 hot-reloadable Units**, composed cleanly like in-process microservices.
-- **Long-lived State Units outlive stateless Logic Units.** 10 **State Units** hold GPU HBM pools, weights, NCCL communicators, and ledgers across reloads; 34 **Logic Units** (models, layers, kernels, schedulers, frontends) reload in seconds without dropping hundreds of gigabytes of weights or KV cache.
+- **A domain-agnostic bare core, assembled on demand from packages.** The framework microkernel (`engine/framework.toml`, ~10K LoC) has no built-in concept of tokens, schedulers, KV caches, or TP. This repository keeps only the microkernel plus shared runtime skeleton units (`core.*`, `frontend.*`, `sched.reqs`, `worker.*`, `executors.pytorch`), while models, layers, hardware kernels, state pools, scheduling policies, and features (`hicache`) are installed on demand from modular packages (`rsinfer pkg install`, e.g., assembling the 44-unit serving stacks evaluated in the technical report).
+- **Long-lived State Units outlive stateless Logic Units.** Long-lived **State Units** (weights, paged KV / GDN / SWA pools, host cache, expert placement, NCCL communicators, and ledgers) survive reloads; stateless **Logic Units** (models, layers, kernels, schedulers, frontends) reload in seconds without dropping hundreds of gigabytes of weights or KV cache.
 - **The framework derives the exact cost of every edit.** From *what changed*, `core.deps` automatically computes which units must reload, which CUDA graphs must be recaptured, and whether traffic must drain, touching only what is truly affected.
 
 ![RSInfer Process and Unit Architecture](doc/figures/fig2_arch_map.png)
@@ -114,26 +115,14 @@ RSInfer beats both stock **DeepInfer** and strengthened **DeepInfer (Local Engra
 
 ![DeepSeek-V4.1 Official 4xSM100 Sweeps](doc/figures/fig6_ds1017_sweeps.png)
 
-**Reproducing the RSInfer curves in Figure 6.** Set `RSINFER_MODEL` to the DS1017 checkpoint directory. From the repository root on a four-GPU host, use the revision and commands for each panel below.
-
-**(a) Prefill** · `optimized-deepinfer`
-
-Build and install the AKA kernels in the serving environment before running the sweep. [Benchmark guide](https://github.com/open-agent-infra/RSInfer/blob/87567b2e2960b3017bbcb5f5cbed9b9778a318ee/tests/gpu/ds1017_bench/README.md)
-
-```bash
-git switch --detach 87567b2
-uv build --wheel third_party/aka-ds1017-kernels --out-dir dist
-python -m pip install --no-deps dist/aka_ds1017_kernels-0.1.0-py3-none-any.whl
-./tests/gpu/ds1017_bench/run_rsinfer_official.sh prefill --model "$RSINFER_MODEL" --aka-profile expanded 4096 8192 16384
-./tests/gpu/ds1017_bench/run_rsinfer_official.sh prefill --model "$RSINFER_MODEL" --aka-profile validated 32768 65536
-```
+**Reproducing the RSInfer Decode & AgentX curves (Figure 6(b) and Figure 7).** Set `RSINFER_MODEL` to the DS1017 checkpoint directory. From the repository root on a four-GPU host, run the commands below (the 131K prefill curve in Figure 6(a) additionally applies five operators tuned by an asynchronous kernel agent).
 
 **(b) Decode** · `exp/agentx-opt`
 
-The default sweep covers all seven per-GPU concurrencies from 4 to 256. [Benchmark guide](https://github.com/open-agent-infra/RSInfer/blob/9f321de350336549fb594ee127937c3cc443c796/tests/gpu/ds1017_bench/README.md)
+The default sweep covers all seven per-GPU concurrencies from 4 to 256. [Benchmark guide](https://github.com/open-agent-infra/RSInfer/blob/exp/agentx-opt/tests/gpu/ds1017_bench/README.md)
 
 ```bash
-git switch --detach 9f321de
+git switch exp/agentx-opt
 ./tests/gpu/ds1017_bench/run_rsinfer_official.sh decode --model "$RSINFER_MODEL"
 ```
 
@@ -141,7 +130,7 @@ git switch --detach 9f321de
 
 | Benchmark (`DeepSeek-V4.1-Flash-1017`, 4×SM100 `DP4+EP4`) | RSInfer | vs. DeepInfer | vs. DeepInfer (Local Engram) |
 |---|---:|---:|---:|
-| **Official 131K YoCo Prefill** (`4K–64K`, +AKA Kernels) | **70,128 → 88,438 tok/s/GPU** | **+7.2–13.0%** | **+2.3–9.9%** |
+| **Official 131K YoCo Prefill** (`4K–64K`, +Kernel Agent) | **70,128 → 88,438 tok/s/GPU** | **+7.2–13.0%** | **+2.3–9.9%** |
 | **Official 131K YoCo Decode** (`D=4..256`/GPU, up to 1,024 seqs) | **471.5 → 11,621.1 tok/s/GPU** | **+2.9–11.5%** | **+3.8–11.5%** |
 | **AgentX 131K Validation** (`C=16/24/48`, 328 reqs) | **880 / 979 / 1,058 out tok/s** | **+25.6–26.5%** (P50 TTFT **2.32×–2.57×** faster) | — |
 | **AgentX 256K Blind Holdout** (`C=8..32`, 256 reqs) | **560 → 998 out tok/s** (119.4K total) | **+19.0–31.8%** (P50 TTFT **1.74×–4.05×** faster) | — |
@@ -175,61 +164,62 @@ git switch --detach 9f321de
 
 ## Quick Start
 
-For a full hands-on walkthrough (live code hot-reload & rollback demo, process log locations, `sleep`/`wake`, and troubleshooting), see **[doc/quickstart.md](doc/quickstart.md)**.
+For a full hands-on walkthrough (installing modular packages, serving, live code hot-reload & rollback, `pkg export` / `pkg publish`, `sleep`/`wake`, and troubleshooting), see **[doc/quickstart.md](doc/quickstart.md)** and **[.claude/skills/rsinfer-packages/SKILL.md](.claude/skills/rsinfer-packages/SKILL.md)**.
 
-### 1. One-Command 4×SM100 Serving & Live Hot-Reload (`deploy/`)
+### 1. Install Model & Feature Packages and Serve (`deploy/bin/rsinfer`)
 
-`deploy/serve_ds1017.sh` automatically aligns `CUDA_HOME`, `nvcc`, `LD_LIBRARY_PATH`, `TRITON_PTXAS_PATH`, and `nvidia.cu13` `CPATH` to the active Python's `torch.version.cuda`:
+RSInfer keeps the core repository (`engine/`) model-agnostic; models (`qwen38`, `ds1017`), hardware kernels (`kernels-triton`, `kernels-flashinfer`, `kernels-cuda`, `kernels-deepinfer`, `kernels-tilelang`), states, layers, and optional features (`hicache`) are installed into an isolated workspace from a package registry:
 
 ```bash
+# 1. Activate your Python 3.12 environment (or run `uv sync --python 3.12 --extra cpu|gpu`)
 source /path/to/venv/bin/activate
-export RSINFER_MODEL=/path/to/DeepSeek-V4.1-Flash-1017
 
-# Start 4xSM100 DS1017 (DP4/EP4, detached, port 8000, run dir run/rsinfer)
-./deploy/serve_ds1017.sh serve --gpus 0,1,2,3
-./deploy/serve_ds1017.sh status
+# 2. Point the package manager at the public registry (or your own HTTP / local registry)
+./deploy/bin/rsinfer pkg config set-registry https://open-agent-infra.github.io/rsinfer-packages
+./deploy/bin/rsinfer pkg search
 
-# Streamed chat / completions or standard OpenAI HTTP API
-./deploy/serve_ds1017.sh chat "Explain live hot-reloading in three sentences." --max-tokens 128
+# 3. Install a model + optional features into a workspace (use --mode copy if you plan to edit units)
+./deploy/bin/rsinfer pkg install qwen38 hicache -w ./ws-qwen --mode copy
+# Or for DeepSeek-V4.1-Flash (DS1017):
+# ./deploy/bin/rsinfer pkg install ds1017 -w ./ws-ds --mode copy
+
+# 4. Verify workspace layout, static manifest/import checks, and optional pyright/pytest gates (streams per-gate progress)
+./deploy/bin/rsinfer pkg verify -w ./ws-qwen --pyright
+
+# 5. Start serving from the workspace (OpenAI-compatible HTTP API on :8000; streams readable startup progress to stderr while keeping raw logs in <run>/engine.log)
+./deploy/bin/rsinfer serve /path/to/Qwen3.8-27B --workspace ./ws-qwen --cuda-graph auto --hicache-size 2 --detach
+# Or 4xSM100 DS1017 (DP4/EP4):
+# ./deploy/bin/rsinfer serve /path/to/DeepSeek-V4.1-Flash-1017 --workspace ./ws-ds --gpus 0,1,2,3 --cuda-graph auto --detach
+
+./deploy/bin/rsinfer status
+./deploy/bin/rsinfer chat "Explain live hot-reloading in three sentences." --max-tokens 128
+
 curl -s http://127.0.0.1:8000/v1/chat/completions \
   -H 'Content-Type: application/json' \
-  -d '{"model":"DeepSeek-V4.1-Flash","messages":[{"role":"user","content":"1+1=?"}],"max_tokens":32,"temperature":0}'
+  -d '{"model":"Qwen3.8-27B","messages":[{"role":"user","content":"1+1=?"}],"max_tokens":32,"temperature":0}'
 
-# Live-apply config or code edits without restarting or reloading weights
-./deploy/serve_ds1017.sh control apply --config '{"sched.overlap": false}' --dry-run
-./deploy/serve_ds1017.sh control check --source .
-./deploy/serve_ds1017.sh control apply --source . --dry-run
-./deploy/serve_ds1017.sh control apply --source . --intent "describe your change"
+# 6. Live-apply config or code edits in ./ws-qwen without restarting or reloading weights
+./deploy/bin/rsinfer control apply --config '{"sched.overlap": false}' --dry-run
+./deploy/bin/rsinfer control check --source ./ws-qwen
+./deploy/bin/rsinfer control apply --source ./ws-qwen --dry-run
+./deploy/bin/rsinfer control apply --source ./ws-qwen --intent "describe your change"
+
+# 7. Inspect local RSI edits and export a new versioned package for publishing
+./deploy/bin/rsinfer pkg status -w ./ws-qwen
+./deploy/bin/rsinfer pkg export qwen38 -w ./ws-qwen -o ./dist/qwen38-v2 --version 0.2.0
 
 # Inspect per-process logs (<run>/host-a/snapshots/.run/<role>-<index>-<seq>/log)
 ls run/rsinfer/host-a/snapshots/.run/*/log
 
 # Temporarily release / restore GPU memory, or stop the engine
-./deploy/serve_ds1017.sh sleep --wait-empty
-./deploy/serve_ds1017.sh wake
-./deploy/serve_ds1017.sh stop
+./deploy/bin/rsinfer sleep --wait-empty
+./deploy/bin/rsinfer wake
+./deploy/bin/rsinfer stop
 ```
 
-For general single-host usage (`Qwen3.8-27B`, single-GPU, or CPU debugging via `deploy/rsinfer.py`), see [deploy/README.md](deploy/README.md).
+For full CLI options (single-GPU, multi-GPU, CPU debugging, `checkpoint`, and `pkg` subcommands), see [deploy/README.md](deploy/README.md).
 
-### 2. Benchmarking the `master` baseline (`tests/gpu/ds1017_bench/`)
-
-Benchmark scripts automatically stage temporary probes into disposable `.runs/bench-*` directories (cleaned on exit), keeping the git working tree untouched:
-
-```bash
-# Official 131K YoCo Prefill (64K point; omit numbers for full 4K–64K sweep)
-./tests/gpu/ds1017_bench/run_rsinfer_official.sh prefill --gpus 0,1,2,3 65536
-
-# Official 131K YoCo Decode (D=256/GPU; omit numbers for full 4–256 sweep)
-./tests/gpu/ds1017_bench/run_rsinfer_official.sh decode  --gpus 0,1,2,3 256
-
-# AgentX multi-turn replay benchmark
-./tests/gpu/ds1017_bench/run_agentx.sh run-rsinfer --gpus 0,1,2,3 /path/to/agentx_eval 32
-```
-
-See [tests/gpu/ds1017_bench/README.md](tests/gpu/ds1017_bench/README.md) for dataset preparation and full options.
-
-### 3. Local Type Checking, Unit Tests & TLA+ Formal Verification
+### 2. Local Type Checking, Unit Tests & TLA+ Formal Verification
 
 ```bash
 uv sync --python 3.12 --extra cpu
@@ -240,34 +230,29 @@ uv run python tests/framework/formal/run.py --bootstrap --replay
 
 ---
 
-## Develop & Evolve: A Tree of RSI Branches
+## Develop & Evolve: Bare Core + Modular Packages
 
-`master` is intentionally kept lean as a **general-purpose base plus two end-to-end reference models** (`Qwen3.8-27B` and `DeepSeek-V4.1-Flash-1017`). Optimal kernels, batching policies, and memory layouts depend tightly on the specific `(model, hardware, workload)` tuple. Pushing every model-specific tweak and agent-discovered heuristic into a single branch would turn `master` into a bloated monolith that slows everyone down.
-
-Our development model is a **growing tree of specialized RSI branches**. If you want to onboard a new model or optimize for your own hardware and traffic, fork `master` and run your own RSI loop on a dedicated branch, following the same pattern as our own optimization branches in this repository:
+`master` stays lean as a **domain-agnostic microkernel core plus shared runtime infrastructure** (control plane, scheduler, frontend, allocator, executor, and package manager). Model architectures, hardware-specific kernels, state pools, layers, and optional features live in modular packages (see [open-agent-infra/rsinfer-packages](https://github.com/open-agent-infra/rsinfer-packages)), so optimal `(model, hardware, workload)` combinations evolve independently without bloating the core engine.
 
 ```text
-master  (general microkernel base + Qwen3.8 & DS-V4.1 examples + shared serving infra)
- ├── optimized-deepinfer     # Reference RSI branch: AKA SM100 prefill kernels (--aka-profile / --aka-warmup)
- ├── exp/agentx-opt          # Reference RSI branch: AgentX concurrency (vocab-parallel LM head, multi-stream overlap, occupancy scheduling)
- ├── your-fork / model-X     # Community branch: onboard Model X and evolve on your target GPUs
- └── your-fork / workload-Y  # Community branch: tailor schedulers and kernels to your production traffic
+RSInfer core (microkernel + shared runtime + deploy/pkg manager)
+ ├── open-agent-infra/rsinfer-packages   # Official public registry (qwen38, ds1017, hicache, SM100/CUDA/Triton kernels)
+ ├── your-registry / model-X             # Community or team package: onboard Model X for target GPUs
+ └── your-workspace / RSI edits          # Live `control apply --source ./ws` -> `pkg export` -> `pkg publish`
 ```
 
-### What Lives in Your Branch vs. `master`
+### What Lives in Packages vs. Core `RSInfer`
 
 | Scope | Where it belongs | Examples |
 |---|---|---|
-| **Model onboarding & workload-specific RSI** | **Your fork / RSI branch** | Adding a new model architecture or checkpoint variant; hardware-specific Triton, TileLang, CUDA, or AKA kernels; traffic-tuned scheduling, overlap, and batching heuristics |
-| **Shared serving infrastructure** | **Merged into `master`** | Major foundational capabilities so the community avoids duplicating work: **Prefill/Decode (PD) disaggregation**, **multi-node serving (`DP16+EP16`)**, **elastic EP & fault containment**, framework-core fixes, formal verification, and shared unit abstractions |
+| **Models, kernels, features & workload RSI** | **Modular packages (`rsinfer pkg`)** | New model architectures, hardware-specific Triton/TileLang/CUDA/DeepInfer kernels, optional features (`hicache`), traffic-tuned scheduling policies |
+| **Shared core runtime** | **Core `RSInfer` (`master`)** | Microkernel framework (`engine/framework.toml`), formal TLA+ verification, shared unit contracts, generic scheduler/executor/frontend, package manager (`deploy/pkg/`) |
 
-As major trunk capabilities (such as PD disaggregation and multi-node support) land on `master`, downstream RSI branches can rebase to pick them up while keeping their specialized optimizations intact.
+### Starting Your Own RSI Loop
 
-### Starting Your Own RSI Branch
-
-1. **Fork and branch from `master`.** Use `Qwen3.8-27B` or `DeepSeek-V4.1-Flash-1017` under `engine/models/` and `deploy/models/` as templates for unit boundaries and config wiring.
-2. **Iterate live on a running engine.** Start the engine once, point your coding agent (or edit directly) following [.claude/skills/rsinfer/SKILL.md](.claude/skills/rsinfer/SKILL.md) and the optional [AKA Optimization Guide](.claude/skills/optimize-kernels-with-aka/SKILL.md), and apply changes in seconds via `control apply --source .`. Verify candidate wins on clean cold-started runs before promoting them.
-3. **Maintain specialized lineages independently; upstream shared infra.** Keep model- or traffic-specific optimizations in your branch (and feel free to share your RSI lineage), while contributing general-purpose infrastructure improvements back to `master` via PR.
+1. **Assemble a writable workspace.** Configure a registry and install your base stack with `--mode copy`: `deploy/bin/rsinfer pkg install qwen38 -w ./ws --mode copy`.
+2. **Iterate live on a running engine.** Start the engine with `--workspace ./ws`, edit units inside `./ws/engine/` following [.claude/skills/rsinfer/SKILL.md](.claude/skills/rsinfer/SKILL.md) and [.claude/skills/rsinfer-packages/SKILL.md](.claude/skills/rsinfer-packages/SKILL.md), and apply changes in seconds via `control apply --source ./ws`.
+3. **Package and share verified wins.** Inspect modified units with `pkg status -w ./ws`, export a clean versioned package with `pkg export <pkg> -w ./ws -o ./out --version <ver>`, verify on a fresh workspace with `pkg verify`, and publish via `pkg publish` or `pkg build-static`.
 
 ---
 
@@ -278,7 +263,7 @@ As major trunk capabilities (such as PD disaggregation and multi-node support) l
 | Stage | Status | Scope |
 |---|---|---|
 | **v0** | ✅ Done | 1×SM100 `Qwen3.8-27B` (64L hybrid GatedDeltaNet + Paged GQA, Radix GDN prefix cache, EAGLE/MTP speculation, full change-protocol verification, autonomous evolution past SGLang) |
-| **v1** | ✅ Done | 4×SM100 `DeepSeek-V4.1-Flash-1017` (`DP4+EP4`, 4-stream mHC, Sparse MLA + SWA + YoCo, 384+32 NVFP4 MoE + online EPLB, NVLink Engram, AKA kernels, surpassing DeepInfer on 32K/131K sweeps & AgentX 131K/256K) |
+| **v1** | ✅ Done | 4×SM100 `DeepSeek-V4.1-Flash-1017` (`DP4+EP4`, 4-stream mHC, Sparse MLA + SWA + YoCo, 384+32 NVFP4 MoE + online EPLB, NVLink Engram, kernel-agent tuned prefill kernels, surpassing DeepInfer on 32K/131K sweeps & AgentX 131K/256K) |
 | **v2** | 🚧 Roadmap | Elastic EP rank resizing & intra-group fault containment, multi-node `DP16+EP16` & disaggregated Prefill/Decode, standalone `rsi.evalsvc` / `rsi.lineage` daemon |
 
 ### Documentation Map
@@ -287,8 +272,10 @@ As major trunk capabilities (such as PD disaggregation and multi-node support) l
 - [doc/quickstart.md](doc/quickstart.md): Step-by-step serve, OpenAI API, live hot-reload demo, log inspection, and benchmark guide.
 - [doc/modules.html](doc/modules.html): Interactive unit architecture map, edge rules, and change scenarios (design source of truth).
 - [doc/specs/](doc/specs/): Specifications for the 7 framework-core components, change protocol, CUDA graphs, prefix caching, MTP, and DS1017.
-- [deploy/README.md](deploy/README.md): Complete `deploy/rsinfer.py` CLI reference (`serve`, `control`, `sleep`/`wake`, `checkpoint`).
-- [.claude/skills/rsinfer/SKILL.md](.claude/skills/rsinfer/SKILL.md): Repository directory map and agent workflow for live-engine development & `# PROBE` debugging.
+- [deploy/README.md](deploy/README.md): Complete `deploy/rsinfer.py` CLI reference (`serve`, `control`, `sleep`/`wake`, `checkpoint`, `pkg`).
+- [open-agent-infra/rsinfer-packages](https://github.com/open-agent-infra/rsinfer-packages): Official modular package registry (`qwen38`, `ds1017`, `hicache`, hardware kernel packs, state/layer/policy packages).
+- [.claude/skills/rsinfer-packages/SKILL.md](.claude/skills/rsinfer-packages/SKILL.md): Complete package manager guide (`pkg install`, `verify`, `export`, `sync`, `adapt`, `publish`, `build-static`, `serve-registry`).
+- [.claude/skills/rsinfer/SKILL.md](.claude/skills/rsinfer/SKILL.md): Bare-core & workspace directory map and agent workflow for live-engine development & `# PROBE` debugging.
 
 ---
 
@@ -312,4 +299,4 @@ If you find RSInfer useful in your research or systems work, please cite our tec
 
 RSInfer is released under the [Apache License 2.0](LICENSE). Third-party adapted components retain their original upstream licenses in their respective directories (`LICENSE.sglang` and `LICENSE.deepinfer` under Apache-2.0; `LICENSE.mini-sglang` and `LICENSE.deepseek` under MIT).
 
-We gratefully acknowledge the open-source projects whose kernels, abstractions, and evaluation ecosystems informed or integrate with RSInfer, including [SGLang](https://github.com/sgl-project/sglang), [FlashInfer](https://github.com/flashinfer-ai/flashinfer), [TileLang](https://github.com/tile-ai/tilelang), [DeepGEMM](https://github.com/deepseek-ai/DeepGEMM), [FlashMLA](https://github.com/deepseek-ai/FlashMLA), [DeepInfer](https://github.com/deepseek-ai/DeepInfer), and [Atrex Kernel Agent (AKA)](https://github.com/alibaba/atrex-kernel-agent).
+We gratefully acknowledge the open-source projects whose kernels, abstractions, and evaluation ecosystems informed or integrate with RSInfer, including [SGLang](https://github.com/sgl-project/sglang), [FlashInfer](https://github.com/flashinfer-ai/flashinfer), [TileLang](https://github.com/tile-ai/tilelang), [DeepGEMM](https://github.com/deepseek-ai/DeepGEMM), [FlashMLA](https://github.com/deepseek-ai/FlashMLA), and [DeepInfer](https://github.com/deepseek-ai/DeepInfer).

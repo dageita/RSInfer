@@ -1,41 +1,62 @@
-# 部署：在一台机器上跑引擎（2026-11-11 起是 `rsinfer.py`）
+# 部署与包管理：在一台机器上装包并跑引擎
 
-`deploy/` 放的是不属于 pytest 的部署工具。用户同意为它新开这个顶层目录。
+`deploy/` 放的是不属于 pytest 的部署与包管理工具。用户同意为它新开这个顶层目录。
 
-- `rsinfer.py`：命令行。2026-11-11 取代了 `qwen38.py`：命令按"引擎的生命周期"和"改跑着的引擎"分开，不再绑死一个模型。
-- `serve_ds1017.sh`：DS1017（4×SM100，DP4/EP4）的一键启动与热改封装。会自动按当前 Python 的 `torch.version.cuda` 对齐多版本 CUDA 工具链（`CUDA_HOME`、`nvcc`、`LD_LIBRARY_PATH`、`TRITON_PTXAS_PATH`）并从 `nvidia.cu13` 补齐 `CPATH`，支持 `serve` / `status` / `chat` / `complete` / `control` / `sleep` / `wake` / `stop`。完整实操示例（含改配置/改代码热更新 Demo 与进程日志路径）见 [../doc/quickstart.md](../doc/quickstart.md)。
-- `models/`：每个模型家族一个 recipe，按模型目录的 `config.json` 选。`hf.py` 是几个 recipe 共用的读配置、截层。
-  - `qwen38.py`：`Qwen3_5ForConditionalGeneration` / `Qwen3_5ForCausalLM`。
-  - `ds1017.py`（2026-11-14）：`DeepseekV41ForCausalLM`，DeepSeek-V4.1 的文本模型（[../doc/specs/v1-ds1017.md](../doc/specs/v1-ds1017.md)）。它自己的参数有 `--ds-backend`（`dsv4.backend`：`auto`、`reference`、`tilelang`、`deepinfer`；`auto` 在装了 DeepInfer 那几个 kernel 库的 SM 10.0 卡上选 `deepinfer`，显式点名某个后端时只用它自己的 kernel）、`--yoco-clip`（默认 0 关闭，给 140 启用 YoCo compact 有界重放）与 `--yoco-mask`；`--page-size` 不给时是 128（DeepInfer 的 block，它的分页 indexer 要每页 64 或 128 个 latent；Qwen 不给时是 16）；完整模型默认开启前缀缓存（仅截层后无 `kv.paged` 时关闭）；不支持 `--dummy`（它的矩阵按 FP8/FP4 字节和 scale 存，`initialize_dummy_weights` 只填浮点张量；随机权重用 `checkpoint` 生成）。
-  - 两族模型的单元都提供 `model@1`，一个 worker 只装一族：`serve` 在拓扑里把 worker 的单元列出来，去掉别的 recipe 独有的（`WORKER_ONLY`）；`control apply --source` / `check --source` 按新工作区重算名单并在变化时更新拓扑。
-- 引擎进程只从引擎的快照和 Python 环境里 import（节点代理把每个进程的 `PYTHONPATH` 设成快照目录）。所以 `tilelang` 和 DeepInfer 的 kernel 库（DeepGEMM、FlashMLA、TileKernels、DeepSelect）要装进跑引擎的那个 Python 环境里；用 `pip install --target` 放在一边的，引擎进程看不到，`kernels.tilelang` 就什么都不注册，层用参照 kernel。多版本 CUDA 主机上直接用 `deploy/serve_ds1017.sh` 即可自动对齐 `nvcc` 与 `CPATH`。
+- `bin/rsinfer`：便捷入口脚本，按 `RSINFER_PYTHON` → `$VIRTUAL_ENV`/`$CONDA_PREFIX` → 仓库 `.venv` → `uv` → `python3` 自动选择 Python 3.12+ 并调用 `deploy/rsinfer.py`。
+- `rsinfer.py`：主命令行。包含引擎生命周期（`serve` / `status` / `stop` / `sleep` / `wake`）、热改控制面（`control`）、请求（`chat` / `complete`）、随机权重（`checkpoint`）以及模块化包管理（`pkg`）。
+- `pkg/`：模块化包管理器（`rsinfer pkg ...`）。裸核心仓库只包含域无关微内核与通用基础设施，模型、硬件算子库、状态/层单元和可选特性（如 `hicache`）均通过 `pkg install` 安装到独立工作区（`--workspace` / `-w`），再经 `serve <model> --workspace ./ws` 运行；安装/解析时会按包清单的 `compat.python_packages` 自动探测本机已装的 Python runtime。详细用法与 RSI 导出/发布流程见 [../.claude/skills/rsinfer-packages/SKILL.md](../.claude/skills/rsinfer-packages/SKILL.md)。
+- `models/hf.py`：各模型包 `recipe.py` 共用的配置读取与截层工具；具体模型配方随模型包安装到 `<workspace>/.rsinfer/packages/<pkg>/recipe.py` 中，按模型目录 `config.json` 自动匹配。多模型工作区安装需显式传 `--allow-multiple-models`，启动时 `serve` 自动按目标模型配方过滤 `WORKER_ONLY` 单元。
+- 引擎进程只从快照和当前 Python 环境 import（节点代理把每个进程的 `PYTHONPATH` 设成快照目录）。模型/算子包所需的第三方 GPU 算子库（如 FlashInfer、Triton、TileLang 或各算子包 `compat.python_packages` 声明的库）需装进跑引擎的 Python 环境。
 
-## 命令
+## 包管理命令（`rsinfer pkg`）
 
-`A="uv run python deploy/rsinfer.py"`（GPU 环境不是 uv 管的时候，用那个环境的 `python`）。
+常用子命令（`A="./deploy/bin/rsinfer"`）：
 
 | 命令 | 做什么 |
 |---|---|
-| `$A serve <模型目录>` | 起一个引擎：前端、调度宿主、一个 worker（TP1），经过 `python -m core.control serve --spawn-agents`。默认在前台跑到 Ctrl-C；`--detach` 在后台跑，引擎起来就返回；`--dry-run` 只写拓扑和配置、打印命令 |
+| `$A pkg config set-registry <URL\|PATH>` | 设为默认包仓库（支持 GitHub Pages 静态仓库、HTTP 仓库或本地目录）；`add-registry` / `remove-registry` / `show` 管理多层仓库 |
+| `$A pkg search [关键词]` / `$A pkg list [-w ./ws]` | 搜索仓库里的包 / 列出仓库包或工作区已安装包（本地修改过的包会标出 `[modified]`） |
+| `$A pkg info <包名>[==版本]` | 查看包的元信息、版本、依赖与来源 |
+| `$A pkg install <包...> -w ./ws [--mode copy\|symlink]` | 解析并安装包到工作区（`--no-recommends` 跳过推荐 GPU 算子包；`--allow-multiple-models` 允许同工作区装多个模型；`--base-workspace` 基于已有工作区增量构建；`--offline` 仅用本地与缓存） |
+| `$A pkg remove <包...> -w ./ws` | 卸载包并清理不再被依赖的传递包 |
+| `$A pkg verify -w ./ws [--pyright] [--pytest]` | 执行 Gate 0–3 校验（目录布局、静态清单/导入、pyright、包内测试） |
+| `$A pkg status -w ./ws` | 对比当前工作区与安装快照，列出每个已安装包的新增/修改/删除文件 |
+| `$A pkg export <包名> -w ./ws -o <目录> [--version V]` | 将工作区里对某包的 RSI 修改打包导出为可发布的源码包目录 |
+| `$A pkg sync -w ./ws [--force-overwrite]` | 按 `rsinfer.lock.toml` 重新同步工作区（加 `--force-overwrite` 丢弃本地修改恢复锁版本） |
+| `$A pkg adapt <包> --device cuda --arch <arch> --out <目录>` | 为目标硬件脚手架化跨硬件适配包与验证命令 |
+| `$A pkg build-static <packages_dir> --out <dir> --public-url <url>` | 生成或增量合并（`--merge-index`）静态包仓库（适用于 GitHub Pages / Releases） |
+| `$A pkg serve-registry` / `publish` / `yank` | 启动可变 HTTP 包仓库、发布包版本、撤回或撤销撤回（`--undo`） |
+
+常用环境变量：`RSINFER_CONFIG`（配置文件路径）、`RSINFER_PKG_CACHE`（下载与解压缓存目录）、`RSINFER_REGISTRY`（前置额外仓库）、`RSINFER_PYTHON`（`deploy/bin/rsinfer` 优先使用的 Python 解释器）。
+
+## 引擎生命周期命令
+
+`A="./deploy/bin/rsinfer"`（或 `uv run python deploy/rsinfer.py` / `<venv>/bin/python deploy/rsinfer.py`）。
+
+| 命令 | 做什么 |
+|---|---|
+| `$A serve <模型目录> --workspace ./ws` | 从已装包工作区起引擎：前端、调度宿主、一个或多个 worker。默认前台运行；`--detach` 后台运行；`--dry-run` 只写拓扑和配置 |
 | `$A status` | 引擎在不在跑、URL、控制面地址、身份、各进程状态、`/health` |
-| `$A stop` | 停引擎：给控制面发 SIGTERM（控制面已经不在时，给留下的每个进程都发），等这个引擎的进程全部退出；到 `--timeout`（默认 60 秒）还没退的 kill 掉。这个引擎的进程只按 `<run>/control` 和 `<run>/host-a/` 认，嵌在运行目录里的另一个引擎不受影响 |
-| `$A sleep` / `$A wake` | 让出显存 / 拿回来（`holder.sleep`，见下面「睡和醒」） |
-| `$A control <命令> ...` | 控制面客户端（`python -m core.control.client`）：`check`、`apply`、`status`、`introspect`、`logs`，参数照旧；控制面地址从运行目录里找 |
-| `$A chat "..."` / `$A complete "..."` | 发一个请求（chat 或 completions），流式打到标准输出 |
-| `$A checkpoint --config <目录> --out <目录>` | 按一份配置生成随机权重，布局和这个模型家族的真 checkpoint 一样（Qwen3.8：多模态命名 `model.language_model.*`，外加加载器会跳过的 `visual`、`mtp` 张量）；可以只保留前 N 层 |
+| `$A stop` | 停引擎：给控制面发 SIGTERM 等进程退出，超时 `--timeout`（默认 60 秒）后强制 kill |
+| `$A sleep` / `$A wake` | 让出显存 / 恢复权重与状态池（`holder.sleep`） |
+| `$A control <命令> ...` | 控制面客户端（`python -m core.control.client`）：`check`、`apply`、`status`、`introspect`、`logs`；热改工作区时传 `--source ./ws` |
+| `$A chat "..."` / `$A complete "..."` | 发一个请求（chat 或 completions），流式输出 |
+| `$A checkpoint --workspace ./ws --config <目录> --out <目录>` | 按工作区里的模型配方生成随机权重，用于测试 |
 
 **运行目录**（`--run`，默认 `run/rsinfer`）就是一个引擎：拓扑和配置（`topology.json`、`config.json`）、控制面的状态（`control/`）、快照和各进程的日志（`host-a/snapshots/`）、`engine.json`（控制面进程、URL、控制面地址），`--detach` 时还有 `engine.log`。每个命令都靠 `--run` 找到它的引擎；一个运行目录里同时只能有一个引擎，上一个引擎还有进程留着（比如控制面崩了，worker 还在）时 `serve` 也拒绝，先 `stop`。
 
 ```sh
 uv sync --python 3.12 --extra gpu --extra frontend      # 没有 GPU 的机器用 --extra cpu
 
-$A serve /path/to/Qwen3.8-27B --detach                  # 真权重（SM100，完整模型）
-$A serve /path/to/Qwen3.8-27B --layers 8 --dummy        # 只要前 8 层，dummy 权重
+$A pkg config set-registry https://open-agent-infra.github.io/rsinfer-packages
+$A pkg install qwen38 -w ./ws --mode copy
+$A serve /path/to/Qwen3.8-27B --workspace ./ws --detach # 真权重（SM100，完整模型）
+$A serve /path/to/Qwen3.8-27B --workspace ./ws --layers 8 --dummy  # 只要前 8 层，dummy 权重
 $A status
 $A chat "你好"
 $A complete "The capital of France is"
-$A control apply --source . --dry-run                   # 改了工作区：看计划
-$A control apply --source . --intent "为什么改"
+$A control apply --source ./ws --dry-run                # 改了工作区：看计划
+$A control apply --source ./ws --intent "为什么改"
 $A stop
 ```
 
@@ -67,13 +88,13 @@ $A stop
 `serve` 的参数分组见 `$A serve --help`。
 
 
-- `--layers N`：只保留配置里的前 N 层。和完整模型一样，每 4 层里有 1 层全注意力。用于完整模型放不下的时候。
+- `--layers N`：只保留模型配置里的前 N 层（具体截层行为由模型包 `recipe.py` / `deploy/models/hf.py` 决定），用于调试或显存不足场景。
 - 权重：
   - 默认用模型目录里的 `*.safetensors`，也可以用 `--weights` 指定别的目录；
   - `--dummy`，或者目录里没有权重文件时，用 dummy 权重（`initialize_dummy_weights`）。
 - `--tokenizer`：tokenizer 不在模型目录里时用。
 - 显存：
-  - 状态池由 `core.state.holder` 分：`--mem-fraction`（默认 0.85，对应 SGLang 的 `mem_fraction_static`）；`--max-slots`（对应 `max_mamba_cache_size`）可以直接指定 GDN 槽数。
+  - 状态池由 `core.state.holder` 分：`--mem-fraction`（默认 0.85）；`--max-slots` 可直接指定自动分配 slot 池的槽位数（0 表示按 `holder.state_ratio` 自动分配）；`--kv-dtype` 仅在工作区状态单元声明了 `state.kv.dtype` 或显式传参时下发。
   - `--max-rows`：最多同时跑多少个请求（`batch.max_rows`，也是 `sched.max_batch`）。
   - `--max-context`：一个请求最长多少 token，prompt 加输出（`batch.max_context_len`）。
 - `--timeout`（默认 3600 秒）：
@@ -81,15 +102,15 @@ $A stop
   - 前端两次响应之间最长的沉默，也是这个时长。
   - 变更的执行时限（`change.execute_timeout_s`，默认 3600 秒）不会比它短：`wake` 在执行阶段重读权重，启动要多久它就可能要多久。给的值超过 3600 时，执行时限跟着放长。
 - `--overlap`：一步重叠（`sched.overlap`）。
-- `--speculative-algorithm EAGLE`：投机解码，模型的 MTP 层出草稿（`spec.algorithm`，`doc/specs/mtp.md`）；`--speculative-num-steps`、`--speculative-eagle-topk`、`--speculative-num-draft-tokens` 和 SGLang 同名，默认 3、1、4，只支持 topk 1。默认关。
-- `--disable-radix-cache`：关掉前缀缓存（`alloc.radix_cache = false`，和 SGLang 同名）。默认开，照 SGLang 的 radix cache 加 mamba `extra_buffer`（`doc/specs/prefix-cache.md`）；开着时同时在跑的请求数不超过 GDN 槽数除以 5。
-- `--gpus 0,1,2,3`（2026-11-15）：每张卡起一个 worker。每个 worker 跑自己的请求（一个调度域，`sched.domains`）；模型在不在它们之间分由模型族定：DS 1017 把每层的路由专家和 Engram 表按 rank 的顺序分开，所有 worker 每一步一起算（`comm.size`，[../doc/specs/v1-ds1017.md](../doc/specs/v1-ds1017.md) 阶段 3），整个 DS 1017 要 4 张 SM100。
-- `--ranks N`：在一张卡（`--gpu`）或 CPU 上起 N 个 worker，本地试多 rank 用。同一张卡上的 worker 平分 `--mem-fraction`；参照 kernel 的中间结果占显存多，24 GB 的卡上要再把它调小（例如 0.4）。
+- `--speculative-algorithm <ALG>`：投机解码算法（`spec.algorithm`），支持内置链式 `eagle`（含 `nextn` 别名）以及由 `model.spec_plugin` 处理的自定义算法；`--speculative-num-steps`、`--speculative-eagle-topk`、`--speculative-num-draft-tokens` 默认 3、1、4。默认关。
+- `--disable-radix-cache`：关掉前缀缓存（`alloc.radix_cache = false`）。默认开，同时支持纯 paged KV 模型与混合 slot 状态模型。
+- `--gpus 0,1,2,3`：每张卡起一个 worker。每个 worker 跑自己的请求（一个调度域，`sched.domains`）；是否在 rank 之间分片权重与同步通信由模型配方决定。
+- `--ranks N`：在一张卡（`--gpu`）或 CPU 上起 N 个 worker，本地试多 rank 用。同一张卡上的 worker 平分 `--mem-fraction`。
 - `--gpu`：worker 用哪张卡（物理编号）。不给时取 `CUDA_VISIBLE_DEVICES` 的第一张，没设就是 0。节点代理只按拓扑设卡，所以靠 `CUDA_VISIBLE_DEVICES` 选卡时也是经这里生效。
-- `--device cpu`：整个引擎跑在 CPU 上（`tests/scenarios/test_m2a.py` 就是这样跑的）。
+- `--device cpu`：整个引擎跑在 CPU 上（配合 CPU 兼容的参照算子包与小模型）。
 - `--set 键=值`：没有专门参数的配置键，可以重复。
 
-## 跑过的（2026-11-09，当时的命令是 `deploy/qwen38.py serve --model <目录>`）
+## 历史验证记录（2026-11-09 开发笔记，当时入口为旧版 `deploy/qwen38.py`，模型/GPU 测试现已拆入各独立包）
 
 ### CUDA Graph 参数（2026-11-10）
 

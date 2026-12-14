@@ -4,6 +4,10 @@
 
 **动手前先读 [`.claude/skills/rsinfer/SKILL.md`](.claude/skills/rsinfer/SKILL.md)**：东西在哪（目录地图），以及怎么在跑着的引擎上热改（Claude Code 会把它当 skill 自动加载）。
 
+**涉及模块化包管理（`core + packages`、工作区安装/校验/导出/发布、`pkg adapt` 跨硬件适配或自建仓库）时，读 [`.claude/skills/rsinfer-packages/SKILL.md`](.claude/skills/rsinfer-packages/SKILL.md)**。
+
+**向 RSInfer 移植新模型架构（从 SGLang / vLLM 拆分四层单元包、精度对齐与性能追平基线）时，读 [`.claude/skills/port-model-to-rsinfer/SKILL.md`](.claude/skills/port-model-to-rsinfer/SKILL.md)**。
+
 ## 框架改动
 
 - 做单元、模型、kernel、部署或文档任务时，优先在对应实现中完成。框架本体的边界以 `engine/framework.toml` 为准；不要顺手修改框架里的注释、诊断文案、格式或做无关重构。
@@ -13,6 +17,7 @@
 ## 开发方式：在跑着的引擎上热改（2026-11-10）
 
 - 默认这样开发：按这次需要把引擎拉起来，改完用 `apply` 生效，而不是每次改完都冷启动。开发本身也就是在测热更新机制（变更协议、单元运行时的重载、`core.deps` 的计划）。怎么起、怎么改、哪些行为是正常的，见 skill「在跑着的引擎上热改」。
+- **每次起引擎或 `control apply` 后必须核查 CUDA Graph 是否真的生效（高危坑：静默回退 eager）**：`plan.cuda_graph = auto` 在图显存超限（`plan.graph_memory_bytes` 默认仅 `1 GiB`，例如 64 层 `Qwen3.8` 开 MTP 时 12 桶 `verify+draft` 图约需 `~1.12 GiB`，会直接放弃录图静默退回 eager，传 `--graph-memory-bytes 2147483648` 即可）、存在 `capturable=False` 算子、桶未覆盖当前 batch 或图过期（`StaleGraph`）时**不会报错，只会悄悄跑 eager**。启动后看 stderr 的 `CUDA Graph:` 摘要、热改后查 worker 日志（`<run>/host-a/snapshots/.run/worker-*/log`）最后一条 `core.plan:` JSON，确认 `cuda_graph.buckets` 非空且 `reason` 为空；做性能验证或确认录图时，用 `--cuda-graph required`（且 `--graph-buckets` 需覆盖 `--max-rows`）让任何回退或过期直接 fail-fast。
 - 排查和验证也先在引擎上做（2026-11-11）：把检查临时写进单元的代码里（写在另一份工作区里，不写进仓库；对照参照 kernel、存 logits、包 profiler），apply，发请求，读 worker 的日志；查完去掉再 apply。不要一上来就在 pytest 里另搭一套 worker 栈。做法、好处和注意点见 skill「在引擎里做检查」；最后要留下来的回归测试仍然写成 pytest。
 - 发现更新机制本身的问题（热改以后跑的不是新代码、计划不对、撤回不干净、热改和冷启动结果不同等），在 `doc/framework-bugs/` 写一份报告，格式见那里的 `README.md`。
 - 实在绕不过去，就重启引擎，退回每次冷启动的开发方式，并在报告里写明。
@@ -41,19 +46,19 @@
 ## 常用命令
 
 ```sh
-uv sync --python 3.12 --extra cpu    # CPU 版 torch（torch_eager、模型单元要）；SM100 上用 --extra gpu，两者互斥
-uv run pyright                       # strict；检查 engine/ 和 tests/（含 formal）
+uv sync --python 3.12 --extra cpu    # CPU 版 torch（torch_eager 与核心测试用）；SM100 上用 --extra gpu，两者互斥
+uv run pyright                       # strict；检查 engine/、deploy/ 和 tests/（含 formal）
 uv run pytest                        # 默认测试；不收集 tests/framework/formal；串行
-uv run pytest -n 8                   # 全量并行（pytest-xdist）：约 30 秒，串行约 165 秒
+uv run pytest -n 8                   # 全量并行（pytest-xdist）
 uv run pytest tests/framework/ipc -q # 只跑某个目录
-# 起引擎、热改、停引擎：uv run python deploy/rsinfer.py serve|control|status|stop|sleep|wake ...
-#   见 .claude/skills/rsinfer/SKILL.md「在跑着的引擎上热改」和 deploy/README.md
+# 装包、校验、起引擎、热改、停引擎：./deploy/bin/rsinfer pkg|serve|control|status|stop|sleep|wake ...
+#   见 .claude/skills/rsinfer/SKILL.md、.claude/skills/rsinfer-packages/SKILL.md 和 deploy/README.md
 # formal 全流程：需要 Java 11+；首次 --bootstrap 下载并校验 TLC 1.7.4
 uv run python tests/framework/formal/run.py --bootstrap --replay [--java /path/to/java]
 ```
 
 - 每次提交前跑 `uv run pyright` 和 `uv run pytest`（全量用 `-n 8` 并行；只跑一两个文件时别加 `-n`，起 worker 要 5 秒左右）。改了 `core.change`、`core.supervisor`、`core.nodeagent`、`unit.runtime.host` 或 `tests/framework/formal/` 时，也跑 formal 全流程。
-- `uv run pytest` 跳过 formal 靠的是 `pyproject.toml` 里 `addopts` 的 `--ignore=tests/framework/formal`；显式给出路径（`uv run pytest tests/framework/formal`）不受影响。`tests/gpu/`（要 GPU，手动跑）同样由 `addopts` 排除。
+- `uv run pytest` 跳过 formal 靠的是 `pyproject.toml` 里 `addopts` 的 `--ignore=tests/framework/formal`；显式给出路径（`uv run pytest tests/framework/formal`）不受影响。模型与算子包的 GPU/端到端测试随各自包托管，通过 `./deploy/bin/rsinfer pkg verify -w ./ws --pytest` 运行。
 - `pyproject.toml` 的 `timeout = 120` 是 pytest-timeout 给**单个测试**的上限，不是整个套件的。不要给 pytest 或 CI job 加总时长上限。
 - 生成物不进仓库：`tests/framework/formal/.tools/`、`.runs/` 已被忽略。
 
